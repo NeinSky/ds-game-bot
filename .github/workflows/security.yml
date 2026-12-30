@@ -1,0 +1,38 @@
+name: Security checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: Check secrets and private files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check configuration and private files
+        run: python3 scripts/check_private_files.py
+
+      - name: Test configuration checks
+        run: python3 -m unittest discover -s tests
+
+      - name: Install Gitleaks
+        uses: gacts/gitleaks@v1
+        with:
+          run: false
+          version: 8.30.0
+
+      - name: Scan Git history
+        run: gitleaks git --source . --log-opts="--all" --redact --no-banner
+
+      - name: Scan current files
+        run: gitleaks dir . --redact --no-banner

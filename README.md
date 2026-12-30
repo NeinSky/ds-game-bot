@@ -73,3 +73,9 @@ Copy-Item example_config.json config.json
 4. Запустите бота и проверьте `/hello` в канале, к которому у него есть доступ.
 
 Подробнее: [официальное руководство Discord](https://docs.discord.com/developers/quick-start/getting-started) и [настройка подключений HAPP](https://github.com/HappDev/happ_su/blob/main/faq/local-network-connections.md).
+
+## Проверка безопасности в CI
+
+GitHub Actions при push и pull request проверяет историю и текущие файлы с помощью Gitleaks, включая отдельное правило для токенов Discord. Дополнительно проверяется, что `config.json` и содержимое `profiles` не отслеживаются, а `bot_token` в `example_config.json` пустой. Локально проверку конфига и её тесты можно запустить командами `python scripts/check_private_files.py` и `python -m unittest discover -s tests`.
+
+CI запускается после отправки на GitHub: сам по себе он не остановит push и не гарантирует обнаружение всех секретов. Для предотвращения слияния через pull request настройте обязательную проверку `Check secrets and private files` в правилах защиты ветки. Если токен попал в Git, немедленно сбросьте его, даже если позднее удалили файл или CI обнаружил утечку.
