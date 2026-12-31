@@ -12,7 +12,7 @@ def cells(value, width):
     return lines
 
 
-def format_section(profile, section, total):
+def format_section(profile, section, total, is_total=None):
     is_skill = section == "Знания и навыки"
     widths = (18, 30, 8) if is_skill else (20, 40)
     headers = ("Навык", "Описание", "Бросок") if is_skill else ("Параметр", "Значение")
@@ -25,7 +25,7 @@ def format_section(profile, section, total):
     heading = list(row(headers))[0]
     separator = "-+-".join("-" * width for width in widths)
     body = []
-    if section == "Доходы / расходы":
+    if is_total if is_total is not None else section == "Доходы / расходы":
         body.extend(row(("итог", total)))
     entries = profile[section]
     for key, value in entries.items():

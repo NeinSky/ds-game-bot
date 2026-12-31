@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 import dice
 import profiles
+import rulesets
 import table_render
 
 
@@ -72,20 +73,21 @@ def main():
         if not name.strip() or not today.strip() or len(name) > 100 or len(today) > 500:
             await interaction.response.send_message("Имя и игровое время обязательны (до 100 и 500 символов).", ephemeral=True)
             return
-        if profiles.load(interaction.guild_id, player.id) is not None:
-            await interaction.response.send_message("У этого игрока уже есть профиль.", ephemeral=True)
-            return
-        profiles.save(interaction.guild_id, player.id, profiles.create(name.strip(), [body, movement, attention, thinking, influence, will], today.strip()))
+        profiles.create_profile(interaction.guild_id, player.id, "vitruviy", profiles.create(name.strip(), [body, movement, attention, thinking, influence, will], today.strip()))
         await interaction.response.send_message(f"Профиль для {player.mention} создан.", ephemeral=True)
 
     @profile_group.command(name="set", description="Изменить имя, стат или запись (владелец сервера)")
     @app_commands.choices(section=[app_commands.Choice(name=s, value=s) for s in ("Имя", "Статы", *profiles.SECTIONS)])
     async def set_entry(interaction: discord.Interaction, player: discord.Member,
                         section: app_commands.Choice[str], parameter: str, value: str,
-                        rule: str = None):
+                        rule: str = None, profile_ref: str = None):
         if not await owner_only(interaction):
             return
-        profile = profiles.load(interaction.guild_id, player.id)
+        try:
+            profile = profiles.load(interaction.guild_id, player.id, profile_ref)
+        except ValueError:
+            await interaction.response.send_message("Неверный идентификатор профиля.", ephemeral=True)
+            return
         if profile is None:
             await interaction.response.send_message("Профиль не найден.", ephemeral=True)
             return
@@ -94,9 +96,15 @@ def main():
             await interaction.response.send_message("Параметр и значение обязательны (до 100 и 500 символов).", ephemeral=True)
             return
         part = section.value
-        rule = rule.strip().upper() if rule else None
-        if rule and (part != "Знания и навыки" or not profiles.valid_roll_rule(rule)):
-            await interaction.response.send_message("Правило доступно для навыков: BODY, MOV, ATT, THI, INF или WILL, при необходимости с +числом (например THI+1).", ephemeral=True)
+        ruleset = rulesets.get(profiles.ruleset_id(profile))
+        kinds = dict(ruleset.sections)
+        if part != "Имя" and part not in kinds:
+            await interaction.response.send_message("В этом рулсете нет такого раздела.", ephemeral=True)
+            return
+        kind = kinds.get(part)
+        rule = getattr(ruleset, "normalize_roll_rule", str.strip)(rule) if rule else None
+        if rule and (kind != "skills" or not ruleset.valid_roll_rule(rule)):
+            await interaction.response.send_message("Недопустимое правило броска для этого рулсета или раздела.", ephemeral=True)
             return
         if part == "Имя":
             if len(value) > 100:
@@ -104,18 +112,18 @@ def main():
                 return
             profile["имя"] = value
         else:
-            if part == "Статы":
-                matches = [s for s in profiles.STATS if s.casefold() == key.casefold()]
+            if kind == "stats":
+                matches = [s for s in profile[part] if s.casefold() == key.casefold()]
                 if not matches:
                     await interaction.response.send_message("Неизвестный стат. Укажите одно из шести названий профиля.", ephemeral=True)
                     return
                 key = matches[0]
-            if part == "Записи" and key.casefold() == "сегодня":
+            if kind == "journal" and key.casefold() == "сегодня":
                 key = "сегодня"
-            if part == "Доходы / расходы" and key.casefold() == "итог":
+            if kind == "total" and key.casefold() == "итог":
                 await interaction.response.send_message("Итог вычисляется автоматически.", ephemeral=True)
                 return
-            if part in ("Статы", "Доходы / расходы"):
+            if kind in ("stats", "total"):
                 try:
                     value = int(value)
                     if abs(value) > 10**12:
@@ -123,46 +131,59 @@ def main():
                 except ValueError:
                     await interaction.response.send_message("Значение должно быть целым числом от -1000000000000 до 1000000000000.", ephemeral=True)
                     return
-            if part == "Знания и навыки":
+            if kind == "skills":
                 previous = profile[part].get(key)
                 existing_rule = previous.get("правило") if isinstance(previous, dict) else None
                 profile[part][key] = {"описание": value, "правило": rule or existing_rule}
             else:
                 profile[part][key] = value
-        profiles.save(interaction.guild_id, player.id, profile)
+        profiles.save(interaction.guild_id, player.id, profile, profile_ref)
         await interaction.response.send_message("Профиль обновлён.", ephemeral=True)
 
     @profile_group.command(name="remove", description="Удалить необязательную запись (владелец сервера)")
     @app_commands.choices(section=[app_commands.Choice(name=s, value=s) for s in profiles.SECTIONS])
     async def remove_entry(interaction: discord.Interaction, player: discord.Member,
-                           section: app_commands.Choice[str], parameter: str):
+                           section: app_commands.Choice[str], parameter: str, profile_ref: str = None):
         if not await owner_only(interaction):
             return
-        profile = profiles.load(interaction.guild_id, player.id)
+        try:
+            profile = profiles.load(interaction.guild_id, player.id, profile_ref)
+        except ValueError:
+            await interaction.response.send_message("Неверный идентификатор профиля.", ephemeral=True)
+            return
         if profile is None:
             await interaction.response.send_message("Профиль не найден.", ephemeral=True)
             return
         key = parameter.strip()
-        if (section.value == "Записи" and key.casefold() == "сегодня") or (section.value == "Доходы / расходы" and key.casefold() == "итог"):
+        kind = dict(rulesets.get(profiles.ruleset_id(profile)).sections).get(section.value)
+        if kind is None:
+            await interaction.response.send_message("В этом рулсете нет такого раздела.", ephemeral=True)
+            return
+        if kind == "stats" or (kind == "journal" and key.casefold() == "сегодня") or (kind == "total" and key.casefold() == "итог"):
             await interaction.response.send_message("Эту обязательную запись удалить нельзя.", ephemeral=True)
             return
         if key not in profile[section.value]:
             await interaction.response.send_message("Запись не найдена.", ephemeral=True)
             return
         del profile[section.value][key]
-        profiles.save(interaction.guild_id, player.id, profile)
+        profiles.save(interaction.guild_id, player.id, profile, profile_ref)
         await interaction.response.send_message("Запись удалена.", ephemeral=True)
 
-    async def show_profile_section(interaction, player_id, section):
-        profile = profiles.load(interaction.guild_id, player_id)
+    async def show_profile_section(interaction, player_id, section, profile_id=None):
+        profile = profiles.load(interaction.guild_id, player_id, profile_id)
         if profile is None:
             await interaction.response.send_message("Профиль не найден.", ephemeral=True)
             return
         title = f"Профиль: {profile['имя']}\n{section}"
-        if section in ("Знания и навыки", "Контакты"):
+        ruleset = rulesets.get(profiles.ruleset_id(profile))
+        kind = dict(ruleset.sections).get(section)
+        if kind is None:
+            await interaction.response.send_message("Такого раздела в этом рулсете нет.", ephemeral=True)
+            return
+        if kind == "skills" or section == "Контакты":
             lines = []
             for key, value in profile[section].items():
-                if section == "Знания и навыки" and isinstance(value, dict):
+                if kind == "skills" and isinstance(value, dict):
                     lines.append(f"{key} — {value.get('описание', '')} | {value.get('правило') or 'правило не задано'}")
                 else:
                     lines.append(f"{key} — {value}")
@@ -177,25 +198,26 @@ def main():
                 pages.append(current)
             messages = pages
         else:
-            pages = table_render.format_section(profile, section, profiles.total(profile))
+            pages = table_render.format_section(profile, section, sum(profile[section].values()) if kind == "total" else 0, is_total=kind == "total")
             messages = [f"```\n{page}\n```" for page in pages]
         await interaction.response.send_message(f"{title}\n{messages[0]}", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         for message in messages[1:]:
             await interaction.followup.send(message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     class ProfileView(discord.ui.View):
-        def __init__(self, player_id):
+        def __init__(self, player_id, sections, profile_id=None):
             super().__init__(timeout=600)
             self.player_id = player_id
+            self.profile_id = profile_id
             select = discord.ui.Select(
                 placeholder="Выберите раздел профиля",
-                options=[discord.SelectOption(label=section, value=section) for section in ("Статы", *profiles.SECTIONS)],
+                options=[discord.SelectOption(label=section, value=section) for section in sections],
             )
             select.callback = self.show_section
             self.add_item(select)
 
         async def show_section(self, interaction):
-            await show_profile_section(interaction, self.player_id, self.children[0].values[0])
+            await show_profile_section(interaction, self.player_id, self.children[0].values[0], self.profile_id)
 
     @profile_group.command(name="view", description="Посмотреть свой профиль или профиль другого игрока")
     async def view_profile(interaction: discord.Interaction, player: discord.Member = None):
@@ -206,35 +228,49 @@ def main():
             return
         await interaction.response.send_message(
             f"Профиль: {profile['имя']}\nВыберите раздел:",
-            view=ProfileView(player.id), ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            view=ProfileView(player.id, [name for name, _ in rulesets.get(profiles.ruleset_id(profile)).sections]), ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
         )
 
     bot.tree.add_command(profile_group)
 
     class ProfileForm(discord.ui.Modal):
-        def __init__(self, action, player, section=None):
+        def __init__(self, action, player, section=None, ruleset_id="vitruviy", kind=None, profile_id=None):
             super().__init__(title={"create": "Создать профиль", "set": "Изменить запись", "remove": "Удалить запись"}[action])
             self.action, self.player, self.section = action, player, section
+            self.ruleset_id = ruleset_id
+            self.kind = kind
+            self.profile_id = profile_id
             if action == "create":
                 self.name_input = discord.ui.TextInput(label="Имя персонажа", max_length=100)
-                self.today_input = discord.ui.TextInput(label="Сегодня (игровое время)", max_length=500)
-                self.stats_input = discord.ui.TextInput(label="6 статов через запятую", placeholder="Телосложение, Движение, Внимание, Мышление, Влияние, Воля")
-                for item in (self.name_input, self.today_input, self.stats_input):
-                    self.add_item(item)
+                self.add_item(self.name_input)
+                if ruleset_id == "vitruviy":
+                    self.today_input = discord.ui.TextInput(label="Сегодня (игровое время)", max_length=500)
+                    self.stats_input = discord.ui.TextInput(label="6 статов через запятую", placeholder="Телосложение, Движение, Внимание, Мышление, Влияние, Воля")
+                    self.add_item(self.today_input)
+                    self.add_item(self.stats_input)
             else:
                 self.parameter_input = discord.ui.TextInput(label="Параметр", max_length=100, default="имя" if section == "Имя" else None)
                 self.add_item(self.parameter_input)
                 if action == "set":
                     self.value_input = discord.ui.TextInput(label="Значение", max_length=500, style=discord.TextStyle.paragraph)
                     self.add_item(self.value_input)
-                    if section == "Знания и навыки":
-                        self.rule_input = discord.ui.TextInput(label="Правило броска (необязательно)", placeholder="Например THI+1 или MOV", max_length=40, required=False)
+                    if kind == "skills":
+                        self.rule_input = discord.ui.TextInput(label="Правило броска (необязательно)", max_length=40, required=False)
                         self.add_item(self.rule_input)
 
         async def on_submit(self, interaction):
             if not await owner_only(interaction):
                 return
             if self.action == "create":
+                if self.ruleset_id != "vitruviy":
+                    name = self.name_input.value.strip()
+                    if not name:
+                        await interaction.response.send_message("Имя обязательно.", ephemeral=True)
+                        return
+                    ruleset = rulesets.get(self.ruleset_id)
+                    profiles.create_profile(interaction.guild_id, self.player.id, self.ruleset_id, ruleset.create(name))
+                    await interaction.response.send_message("Профиль создан.", ephemeral=True)
+                    return
                 try:
                     stats = [int(value.strip()) for value in self.stats_input.value.split(",")]
                     if len(stats) != 6 or any(abs(value) > 10**12 for value in stats):
@@ -244,23 +280,95 @@ def main():
                     return
                 await create_profile.callback(interaction, self.player, self.name_input.value, self.today_input.value, *stats)
             elif self.action == "set":
-                rule = self.rule_input.value if self.section == "Знания и навыки" else None
-                await set_entry.callback(interaction, self.player, app_commands.Choice(name=self.section, value=self.section), self.parameter_input.value, self.value_input.value, rule)
+                rule = self.rule_input.value if self.kind == "skills" else None
+                await set_entry.callback(interaction, self.player, app_commands.Choice(name=self.section, value=self.section), self.parameter_input.value, self.value_input.value, rule, self.profile_id)
             else:
-                await remove_entry.callback(interaction, self.player, app_commands.Choice(name=self.section, value=self.section), self.parameter_input.value)
+                await remove_entry.callback(interaction, self.player, app_commands.Choice(name=self.section, value=self.section), self.parameter_input.value, self.profile_id)
 
     class SectionView(discord.ui.View):
-        def __init__(self, action, player):
+        def __init__(self, action, player, guild_id, profile_id):
             super().__init__(timeout=600)
-            sections = ("Имя", "Статы", *profiles.SECTIONS) if action == "set" else profiles.SECTIONS
+            profile = profiles.load(guild_id, player.id, profile_id)
+            available_sections = tuple(name for name, _ in rulesets.get(profiles.ruleset_id(profile)).sections)
+            sections = ("Имя", *available_sections) if action == "set" else available_sections
             select = discord.ui.Select(placeholder="Выберите раздел", options=[discord.SelectOption(label=s, value=s) for s in sections])
 
             async def selected(interaction):
                 if await owner_only(interaction):
-                    await interaction.response.send_modal(ProfileForm(action, player, select.values[0]))
+                    section = select.values[0]
+                    kind = dict(rulesets.get(profiles.ruleset_id(profile)).sections).get(section)
+                    await interaction.response.send_modal(ProfileForm(action, player, section, kind=kind, profile_id=profile_id))
 
             select.callback = selected
             self.add_item(select)
+
+    class RulesetPicker(discord.ui.View):
+        def __init__(self, player):
+            super().__init__(timeout=600)
+            options = [discord.SelectOption(label=r.name, value=r.id) for r in rulesets.available().values()]
+            select = discord.ui.Select(placeholder="Выберите рулсет", options=options)
+
+            async def selected(interaction):
+                if await owner_only(interaction):
+                    await interaction.response.send_modal(ProfileForm("create", player, ruleset_id=select.values[0]))
+
+            select.callback = selected
+            self.add_item(select)
+
+    class ProfilePicker(discord.ui.View):
+        def __init__(self, guild_id, player, viewer_id, preview=False, edit_action=None):
+            super().__init__(timeout=600)
+            self.player, self.viewer_id, self.preview = player, viewer_id, preview
+            self.edit_action = edit_action
+            self.entries = profiles.list_profiles(guild_id, player.id)
+            self.page = 0
+            self.build()
+
+        def build(self):
+            self.clear_items()
+            start = self.page * 25
+            options = [discord.SelectOption(label=p.get("имя", "Без имени")[:100], description=f"{rulesets.get(profiles.ruleset_id(p)).name} · {pid[:8]}"[:100], value=pid) for pid, p in self.entries[start:start + 25]]
+            select = discord.ui.Select(placeholder="Выберите профиль и рулсет", options=options, row=0)
+
+            async def selected(interaction):
+                if interaction.user.id != self.viewer_id:
+                    await interaction.response.send_message("Это меню принадлежит другому игроку.", ephemeral=True)
+                    return
+                profile_id = select.values[0]
+                if self.edit_action:
+                    if not await owner_only(interaction):
+                        return
+                    profile = profiles.load(interaction.guild_id, self.player.id, profile_id)
+                    if profile is None:
+                        await interaction.response.send_message("Профиль больше не существует.", ephemeral=True)
+                        return
+                    await interaction.response.send_message("Выберите раздел профиля:", view=SectionView(self.edit_action, self.player, interaction.guild_id, profile_id), ephemeral=True)
+                    return
+                if not self.preview:
+                    profiles.select_profile(interaction.guild_id, self.player.id, profile_id)
+                profile = profiles.load(interaction.guild_id, self.player.id, profile_id)
+                if profile is None:
+                    await interaction.response.send_message("Профиль больше не существует.", ephemeral=True)
+                    return
+                owner = not self.preview and interaction.user.id == interaction.guild.owner_id
+                await interaction.response.send_message(menu_title(profile, self.preview), view=MenuView(owner, self.player.id, profile_id, profile, self.preview), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+            select.callback = selected
+            self.add_item(select)
+            if len(self.entries) > 25:
+                for label, direction, disabled in (("← Назад", -1, self.page == 0), ("Далее →", 1, start + 25 >= len(self.entries))):
+                    button = discord.ui.Button(label=label, disabled=disabled, row=1)
+
+                    async def turn(interaction, direction=direction):
+                        if interaction.user.id != self.viewer_id:
+                            await interaction.response.send_message("Это меню принадлежит другому игроку.", ephemeral=True)
+                            return
+                        self.page += direction
+                        self.build()
+                        await interaction.response.edit_message(view=self)
+
+                    button.callback = turn
+                    self.add_item(button)
 
     class PlayerView(discord.ui.View):
         def __init__(self, action):
@@ -272,19 +380,28 @@ def main():
                     return
                 player = select.values[0]
                 if action == "view":
-                    await view_profile.callback(interaction, player)
+                    if not await owner_only(interaction):
+                        return
+                    choices = profiles.list_profiles(interaction.guild_id, player.id)
+                    if not choices:
+                        await interaction.response.send_message("Профилей у игрока пока нет.", ephemeral=True)
+                        return
+                    await interaction.response.send_message("Выберите профиль игрока:", view=ProfilePicker(interaction.guild_id, player, interaction.user.id, preview=True), ephemeral=True)
                 elif action == "create":
-                    await interaction.response.send_modal(ProfileForm(action, player))
+                    await interaction.response.send_message("Выберите рулсет:", view=RulesetPicker(player), ephemeral=True)
                 else:
-                    await interaction.response.send_message("Выберите раздел профиля:", view=SectionView(action, player), ephemeral=True)
+                    if not profiles.list_profiles(interaction.guild_id, player.id):
+                        await interaction.response.send_message("Профиль не найден.", ephemeral=True)
+                        return
+                    await interaction.response.send_message("Выберите профиль игрока:", view=ProfilePicker(interaction.guild_id, player, interaction.user.id, edit_action=action), ephemeral=True)
 
             select.callback = selected
             self.add_item(select)
 
     class RollView(discord.ui.View):
-        def __init__(self, player_id, action, choices):
+        def __init__(self, player_id, profile_id, viewer_id, action, choices, preview=False):
             super().__init__(timeout=600)
-            self.player_id, self.action, self.choices = player_id, action, choices
+            self.player_id, self.profile_id, self.viewer_id, self.action, self.choices, self.preview = player_id, profile_id, viewer_id, action, choices, preview
             self.page = 0
             self.build()
 
@@ -293,36 +410,31 @@ def main():
             start = self.page * 25
             names = self.choices[start:start + 25]
             select = discord.ui.Select(
-                placeholder="Выберите навык" if self.action == "skill" else "Выберите стат",
+                placeholder="Выберите действие",
                 options=[discord.SelectOption(label=name[:100], value=str(start + index)) for index, name in enumerate(names)],
                 row=0,
             )
 
             async def selected(interaction):
-                if interaction.user.id != self.player_id:
+                if interaction.user.id != self.viewer_id:
                     await interaction.response.send_message("Это меню принадлежит другому игроку.", ephemeral=True)
                     return
-                profile = profiles.load(interaction.guild_id, self.player_id)
+                if self.preview:
+                    await interaction.response.send_message("В режиме просмотра чужого профиля броски не выполняются.", ephemeral=True)
+                    return
+                profile = profiles.load(interaction.guild_id, self.player_id, self.profile_id)
                 if profile is None:
                     await interaction.response.send_message("Профиль не найден.", ephemeral=True)
                     return
                 name = self.choices[int(select.values[0])]
                 try:
-                    if self.action == "skill":
-                        stat, base, modifier, rule = dice.skill_pool(profile, name)
-                        description = f"{stat}: {base} + модификатор: {modifier} ({rule})"
-                        action_name = f"проверка навыка «{discord.utils.escape_markdown(name)}»"
-                    else:
-                        stat, base, modifier = name, int(profile["Статы"][name]), 0
-                        description = f"{stat}: {base}"
-                        action_name = f"бросок стата «{stat}»"
-                    results, successes = dice.roll_pool(base + modifier)
+                    ruleset = rulesets.get(profiles.ruleset_id(profile))
+                    result = ruleset.roll(profile, self.action, name)
                 except (ValueError, KeyError, TypeError) as error:
                     await interaction.response.send_message(f"Не удалось выполнить бросок: {error}", ephemeral=True)
                     return
                 player_name = discord.utils.escape_markdown(interaction.user.display_name)
-                text = (f"🎲 **{player_name}** — {action_name}\n{description}\n"
-                        f"Выпало: **{', '.join(map(str, results))}**\nУспехов: **{successes}**")
+                text = f"🎲 **{player_name}** — {result}"
                 await interaction.response.send_message(text, allowed_mentions=discord.AllowedMentions.none())
 
             select.callback = selected
@@ -332,7 +444,7 @@ def main():
                     button = discord.ui.Button(label=label, disabled=disabled, row=1)
 
                     async def turn(interaction, direction=direction):
-                        if interaction.user.id != self.player_id:
+                        if interaction.user.id != self.viewer_id:
                             await interaction.response.send_message("Это меню принадлежит другому игроку.", ephemeral=True)
                             return
                         self.page += direction
@@ -342,41 +454,88 @@ def main():
                     button.callback = turn
                     self.add_item(button)
 
-    async def open_roll(interaction, action):
-        profile = profiles.load(interaction.guild_id, interaction.user.id)
+    async def open_roll(interaction, action, player_id, profile_id, preview=False):
+        profile = profiles.load(interaction.guild_id, player_id, profile_id)
         if profile is None:
             await interaction.response.send_message("Сначала владелец сервера должен создать вам профиль.", ephemeral=True)
             return
-        choices = list(profile["Знания и навыки"]) if action == "skill" else list(profiles.STATS)
+        ruleset = rulesets.get(profiles.ruleset_id(profile))
+        choices = ruleset.roll_choices(profile, action)
         if not choices:
             await interaction.response.send_message("В профиле пока нет навыков.", ephemeral=True)
             return
-        await interaction.response.send_message("Выберите навык:" if action == "skill" else "Выберите стат:",
-                                                view=RollView(interaction.user.id, action, choices), ephemeral=True)
+        await interaction.response.send_message("Выберите пункт:", view=RollView(player_id, profile_id, interaction.user.id, action, choices, preview), ephemeral=True)
+
+    def menu_title(profile, preview=False):
+        prefix = "Просмотр меню игрока\n" if preview else ""
+        return f"{prefix}Профиль: {profile['имя']} · {rulesets.get(profiles.ruleset_id(profile)).name}\nВыберите раздел:"
+
+    class EmptyMenu(discord.ui.View):
+        def __init__(self, owner):
+            super().__init__(timeout=600)
+            if not owner:
+                self.clear_items()
+
+        @discord.ui.button(label="Создать профиль", style=discord.ButtonStyle.success)
+        async def create_button(self, interaction, button):
+            if await owner_only(interaction):
+                await interaction.response.send_message("Выберите игрока:", view=PlayerView("create"), ephemeral=True)
+
+        @discord.ui.button(label="Профиль игрока")
+        async def other_profile(self, interaction, button):
+            if await owner_only(interaction):
+                await interaction.response.send_message("Выберите игрока:", view=PlayerView("view"), ephemeral=True)
+
+        @discord.ui.button(label="Изменить запись")
+        async def set_button(self, interaction, button):
+            if await owner_only(interaction):
+                await interaction.response.send_message("Выберите игрока:", view=PlayerView("set"), ephemeral=True)
+
+        @discord.ui.button(label="Удалить запись", style=discord.ButtonStyle.danger)
+        async def remove_button(self, interaction, button):
+            if await owner_only(interaction):
+                await interaction.response.send_message("Выберите игрока:", view=PlayerView("remove"), ephemeral=True)
 
     class MenuView(discord.ui.View):
-        def __init__(self, owner, player_id):
+        def __init__(self, owner, player_id, profile_id, profile, preview=False):
             super().__init__(timeout=600)
             if not owner:
                 for item in list(self.children):
                     self.remove_item(item)
-            for index, section in enumerate(("Статы", *profiles.SECTIONS)):
-                button = discord.ui.Button(label=section, style=discord.ButtonStyle.primary, row=index // 4)
+            ruleset = rulesets.get(profiles.ruleset_id(profile))
+            sections = [name for name, _ in ruleset.sections]
+            if len(sections) > 10:
+                raise ValueError("Рулсет поддерживает не более 10 разделов в меню")
+            for index, section in enumerate(sections):
+                button = discord.ui.Button(label=section, style=discord.ButtonStyle.primary, row=index // 5)
 
                 async def selected(interaction, section=section):
-                    await show_profile_section(interaction, player_id, section)
+                    await show_profile_section(interaction, player_id, section, profile_id)
 
                 button.callback = selected
                 self.add_item(button)
 
-            for label, action in (("Проверка навыка", "skill"), ("Бросок стата", "stat")):
+            for label, action in ruleset.actions:
                 button = discord.ui.Button(label=label, style=discord.ButtonStyle.success, row=3)
 
                 async def roll_selected(interaction, action=action):
-                    await open_roll(interaction, action)
+                    await open_roll(interaction, action, player_id, profile_id, preview)
 
                 button.callback = roll_selected
                 self.add_item(button)
+
+            change = discord.ui.Button(label="Выбрать профиль", row=4)
+
+            async def choose_profile(interaction):
+                player = discord.Object(id=player_id)
+                entries = profiles.list_profiles(interaction.guild_id, player_id)
+                if not entries:
+                    await interaction.response.send_message("Профилей пока нет.", ephemeral=True)
+                    return
+                await interaction.response.send_message("Выберите профиль:", view=ProfilePicker(interaction.guild_id, player, interaction.user.id, preview=preview), ephemeral=True)
+
+            change.callback = choose_profile
+            self.add_item(change)
 
         @discord.ui.button(label="Профиль игрока", row=2)
         async def other_profile(self, interaction, button):
@@ -400,9 +559,12 @@ def main():
     @bot.tree.command(name="menu", description="Открыть меню игрового бота")
     @app_commands.guild_only()
     async def menu(interaction: discord.Interaction):
-        profile = profiles.load(interaction.guild_id, interaction.user.id)
-        title = f"Профиль: {profile['имя']}\nВыберите раздел:" if profile else "Ваш профиль ещё не создан. Выберите раздел или обратитесь к владельцу сервера."
-        await interaction.response.send_message(title, view=MenuView(interaction.user.id == interaction.guild.owner_id, interaction.user.id), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        profile_id = profiles.selected_id(interaction.guild_id, interaction.user.id)
+        profile = profiles.load(interaction.guild_id, interaction.user.id, profile_id)
+        if profile is None:
+            await interaction.response.send_message("Ваш профиль ещё не создан. Обратитесь к владельцу сервера.", view=EmptyMenu(interaction.user.id == interaction.guild.owner_id), ephemeral=True)
+            return
+        await interaction.response.send_message(menu_title(profile), view=MenuView(interaction.user.id == interaction.guild.owner_id, interaction.user.id, profile_id, profile), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     bot.run(token, log_handler=None)
 

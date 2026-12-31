@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 import profiles
+import rulesets
 
 COLORS = {
     "background": "#f5f3f9", "surface": "#ffffff", "line": "#dedbe7",
@@ -104,10 +105,16 @@ class ProfileEditor:
 
     def refresh_profiles(self):
         paths, labels = [], []
-        for path in sorted(profiles.ROOT.glob("*/*.json")):
+        paths_on_disk = list(profiles.ROOT.glob("*/*.json")) + [p for p in profiles.ROOT.glob("*/*/*.json") if p.stem != "selection"]
+        for path in sorted(paths_on_disk):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
-                label = f"{data.get('имя', '(без имени)')} — сервер {path.parent.name}, игрок {path.stem}"
+                nested = path.parent.parent != profiles.ROOT
+                guild_id = path.parent.parent.name if nested else path.parent.name
+                user_id = path.parent.name if nested else path.stem
+                ruleset_name = rulesets.get(profiles.ruleset_id(data)).name
+                identity = path.stem[:8] if nested else "legacy"
+                label = f"{data.get('имя', '(без имени)')} · {ruleset_name} · {identity} — сервер {guild_id}, игрок {user_id}"
             except (OSError, ValueError, AttributeError):
                 label = f"Ошибка чтения — сервер {path.parent.name}, игрок {path.stem}"
             paths.append(path)
@@ -123,6 +130,10 @@ class ProfileEditor:
 
     def current_raw(self):
         return (self.name.get(), [(row["key"].get(), row["value"].get("1.0", "end-1c"), row["rule"].get() if row["rule"] else None) for row in self.rows])
+
+    @property
+    def kind(self):
+        return dict(self.ruleset.sections)[self.section]
 
     def discard_ok(self):
         return self.baseline is None or self.current_raw() == self.baseline or messagebox.askyesno("Несохранённые изменения", "Отбросить несохранённые изменения?")
@@ -145,7 +156,8 @@ class ProfileEditor:
         try:
             raw = path.read_bytes()
             data = json.loads(raw.decode("utf-8"))
-            if not isinstance(data, dict) or not all(isinstance(data.get(s), dict) for s in ("Статы", *profiles.SECTIONS)):
+            ruleset = rulesets.get(profiles.ruleset_id(data))
+            if not isinstance(data, dict) or not all(isinstance(data.get(s), dict) for s, _ in ruleset.sections):
                 raise ValueError("Не найдены разделы профиля")
         except (OSError, ValueError) as error:
             messagebox.showerror("Ошибка загрузки", str(error))
@@ -154,9 +166,10 @@ class ProfileEditor:
             else:
                 self.profile_box.set("")
             return
-        self.path, self.saved_bytes, self.profile = path, raw, data
+        self.path, self.saved_bytes, self.profile, self.ruleset = path, raw, data, ruleset
         self.name.set(data.get("имя", ""))
-        self.section = "Статы"
+        self.section_box["values"] = [section for section, _ in ruleset.sections]
+        self.section = ruleset.sections[0][0]
         self.section_box.set(self.section)
         self.render()
         self.status.set("Профиль загружен.")
@@ -181,20 +194,20 @@ class ProfileEditor:
         self.rows = []
         if self.profile is None:
             return
-        for col, title in enumerate(("#", "ПАРАМЕТР", "ЗНАЧЕНИЕ", "ПРАВИЛО" if self.section == "Знания и навыки" else "", "ДЕЙСТВИЯ")):
+        for col, title in enumerate(("#", "ПАРАМЕТР", "ЗНАЧЕНИЕ", "ПРАВИЛО" if self.kind == "skills" else "", "ДЕЙСТВИЯ")):
             tk.Label(self.table, text=title, anchor="w", padx=10, pady=9, background=COLORS["header"], foreground=COLORS["muted"], font=("Segoe UI", 9, "bold")).grid(row=0, column=col, sticky="nsew", padx=(0, 1), pady=(0, 1))
         self.table.columnconfigure(1, weight=2, uniform="fields")
         self.table.columnconfigure(2, weight=5, uniform="fields")
-        self.table.columnconfigure(3, weight=0, minsize=115 if self.section == "Знания и навыки" else 0)
+        self.table.columnconfigure(3, weight=0, minsize=115 if self.kind == "skills" else 0)
         for key, value in self.profile[self.section].items():
             self.add_row(key, value, rerender=False)
         self.regrid()
-        self.add_button.configure(state="disabled" if self.section == "Статы" else "normal")
+        self.add_button.configure(state="disabled" if self.kind == "stats" else "normal")
         self.update_total()
         self.baseline = self.current_raw()
 
     def add_row(self, key="", value="", rerender=True):
-        if self.profile is None or (self.section == "Статы" and rerender):
+        if self.profile is None or (self.kind == "stats" and rerender):
             return
         if isinstance(value, dict):
             rule, value = value.get("правило") or "", value.get("описание", "")
@@ -206,13 +219,13 @@ class ProfileEditor:
         text = tk.Text(self.table, height=3, wrap="word", undo=True, padx=9, pady=8, **cell_options)
         text.insert("1.0", str(value))
         self.resize_text(text)
-        rule_entry = tk.Entry(self.table, width=12, **cell_options) if self.section == "Знания и навыки" else None
+        rule_entry = tk.Entry(self.table, width=12, **cell_options) if self.kind == "skills" else None
         if rule_entry:
             rule_entry.insert(0, rule)
         row = {"key": key_var, "entry": entry, "value": text, "rule": rule_entry, "original": key,
                "number": tk.Label(self.table, font=("Segoe UI", 9), foreground=COLORS["muted"], width=4),
                "buttons": tk.Frame(self.table, background=COLORS["surface"])}
-        if self.section == "Статы" or (self.section == "Записи" and key == "сегодня"):
+        if self.kind == "stats" or (self.kind == "journal" and key == "сегодня"):
             entry.configure(state="readonly")
         for label, command in (("↑", lambda: self.move(row, -1)), ("↓", lambda: self.move(row, 1)), ("Удалить", lambda: self.delete(row))):
             tk.Button(row["buttons"], text=label, width=7 if label == "Удалить" else 3, command=command,
@@ -248,7 +261,7 @@ class ProfileEditor:
         widget.configure(height=max(3, lines))
 
     def delete(self, row):
-        if self.section == "Статы" or (self.section == "Записи" and row["original"] == "сегодня"):
+        if self.kind == "stats" or (self.kind == "journal" and row["original"] == "сегодня"):
             messagebox.showinfo("Обязательная запись", "Эту запись удалить нельзя.")
             return
         self.rows.remove(row)
@@ -263,13 +276,13 @@ class ProfileEditor:
         target = index + direction
         if not 0 <= target < len(self.rows):
             return
-        if self.section == "Записи" and (row["original"] == "сегодня" or self.rows[target]["original"] == "сегодня"):
+        if self.kind == "journal" and (row["original"] == "сегодня" or self.rows[target]["original"] == "сегодня"):
             return
         self.rows[index], self.rows[target] = self.rows[target], self.rows[index]
         self.regrid()
 
     def update_total(self):
-        if self.section != "Доходы / расходы":
+        if self.kind != "total":
             self.total_label.config(text="")
             return
         try:
@@ -289,26 +302,26 @@ class ProfileEditor:
                 raise ValueError("Название и значение каждой записи обязательны: до 100 и 500 символов соответственно.")
             if key in entries:
                 raise ValueError(f"Запись «{key}» встречается дважды.")
-            if self.section == "Записи" and key.casefold() == "сегодня" and row["original"] != "сегодня":
+            if self.kind == "journal" and key.casefold() == "сегодня" and row["original"] != "сегодня":
                 raise ValueError("Запись «сегодня» уже существует.")
-            if self.section == "Доходы / расходы" and key.casefold() == "итог":
+            if self.kind == "total" and key.casefold() == "итог":
                 raise ValueError("Итог вычисляется автоматически.")
-            if self.section in ("Статы", "Доходы / расходы"):
+            if self.kind in ("stats", "total"):
                 try:
                     value = int(value)
                     if abs(value) > 10**12:
                         raise ValueError
                 except ValueError:
                     raise ValueError(f"Значение «{key}» должно быть целым числом от -1000000000000 до 1000000000000.") from None
-            if self.section == "Знания и навыки":
-                rule = row["rule"].get().strip().upper()
-                if rule and not profiles.valid_roll_rule(rule):
-                    raise ValueError(f"Неверное правило для «{key}»: используйте, например, THI+1 или MOV.")
+            if self.kind == "skills":
+                rule = getattr(self.ruleset, "normalize_roll_rule", str.strip)(row["rule"].get())
+                if rule and not self.ruleset.valid_roll_rule(rule):
+                    raise ValueError(f"Неверное правило броска для «{key}» в этом рулсете.")
                 value = {"описание": value, "правило": rule or None}
             entries[key] = value
-        if self.section == "Статы" and set(entries) != set(profiles.STATS):
+        if self.kind == "stats" and set(entries) != set(self.profile[self.section]):
             raise ValueError("Профиль должен содержать все шесть статов.")
-        if self.section == "Записи" and (not entries or next(iter(entries)) != "сегодня"):
+        if self.kind == "journal" and (not entries or next(iter(entries)) != "сегодня"):
             raise ValueError("Первая запись должна называться «сегодня».")
         return name, entries
 
@@ -323,7 +336,7 @@ class ProfileEditor:
             updated = copy.deepcopy(self.profile)
             updated["имя"] = name
             updated[self.section] = entries
-            profiles.save(int(self.path.parent.name), int(self.path.stem), updated)
+            profiles._write_json(self.path, updated)
             self.saved_bytes = self.path.read_bytes()
             self.profile = updated
             self.render()
