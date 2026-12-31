@@ -32,7 +32,7 @@ jobs:
           version: 8.30.0
 
       - name: Scan Git history
-        run: gitleaks git --source . --log-opts="--all" --redact --no-banner
+        run: gitleaks git . --log-opts="--all" --redact --no-banner
 
       - name: Scan current files
         run: gitleaks dir . --redact --no-banner
