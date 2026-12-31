@@ -16,6 +16,8 @@ def check(root, tracked):
             errors.append(f"Личный конфиг не должен отслеживаться: {filename}")
         if path.parts and path.parts[0] == "profiles" and filename != "profiles/.gitkeep":
             errors.append(f"Профили игроков не должны отслеживаться: {filename}")
+        if path.parts and path.parts[0] == "logs" and filename != "logs/.gitkeep":
+            errors.append(f"Журналы не должны отслеживаться: {filename}")
 
     example = root / "example_config.json"
     try:

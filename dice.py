@@ -8,6 +8,28 @@ STAT_NAMES = {
     "THI": "Мышление", "INF": "Влияние", "WILL": "Воля",
 }
 MAX_DICE = 100
+MAX_SIDES = 1_000_000
+MAX_MODIFIER = 1_000_000_000
+
+
+def roll_expression(expression, randbelow=secrets.randbelow):
+    text = expression.strip().lower()
+    if len(text) > 40:
+        raise ValueError("Слишком длинная запись броска.")
+    pool = re.fullmatch(r"([0-9]+)v", text)
+    if pool:
+        count = int(pool.group(1))
+        results, successes = roll_pool(count, randbelow)
+        return results, successes, True, 0
+    match = re.fullmatch(r"([0-9]+)[dк]([0-9]+)([+-][0-9]+)?", text)
+    if not match:
+        raise ValueError("Используйте, например, 2d6+3, 1к20-2 или 3v.")
+    count, sides = int(match.group(1)), int(match.group(2))
+    modifier = int(match.group(3) or 0)
+    if not 1 <= count <= MAX_DICE or not 2 <= sides <= MAX_SIDES or abs(modifier) > MAX_MODIFIER:
+        raise ValueError(f"Допустимо: 1–{MAX_DICE} костей, 2–{MAX_SIDES} граней, модификатор от -{MAX_MODIFIER} до +{MAX_MODIFIER}.")
+    results = [randbelow(sides) + 1 for _ in range(count)]
+    return results, sum(results) + modifier, False, modifier
 
 
 def skill_pool(profile, skill):

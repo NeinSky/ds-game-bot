@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 import dice
 import profiles
+import problem_logging
 import rulesets
 import table_render
 
@@ -48,13 +49,28 @@ class GreetingBot(discord.Client):
 
 
 def main():
-    logging.basicConfig(level=logging.INFO)
     token, proxy = load_config()
     bot = GreetingBot(proxy)
 
     @bot.tree.command(name="hello", description="Поздороваться с ботом")
     async def hello(interaction: discord.Interaction):
         await interaction.response.send_message("Привет! Я на связи 👋")
+
+    @bot.tree.command(name="roll", description="Бросить кости: 2d6+3, 1к20-2 или 3v")
+    @app_commands.describe(expression="Количество и тип костей, например 2d6+3 или 3v")
+    async def roll(interaction: discord.Interaction, expression: str):
+        try:
+            results, total, is_vitruviy, modifier = dice.roll_expression(expression)
+        except ValueError as error:
+            await interaction.response.send_message(str(error), ephemeral=True)
+            return
+        player = discord.utils.escape_markdown(interaction.user.display_name)
+        notation = expression.strip().lower()
+        result = f"Успехов: **{total}**" if is_vitruviy else f"Модификатор: {modifier:+d}\nИтого: **{total}**"
+        await interaction.response.send_message(
+            f"🎲 **{player}** бросает `{notation}`\nВыпало: **{', '.join(map(str, results))}**\n{result}",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     profile_group = app_commands.Group(name="profile", description="Профили игроков", guild_only=True)
 
@@ -579,4 +595,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    problem_logging.configure(Path(__file__).with_name("logs"))
+    try:
+        main()
+    except SystemExit as error:
+        if error.code not in (None, 0):
+            logging.error("Не удалось запустить бота: %s", error.code)
+        raise
+    except Exception:
+        logging.exception("Бот завершился с ошибкой")
+        raise

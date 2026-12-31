@@ -18,8 +18,8 @@ class PrivateFilesTest(unittest.TestCase):
         self.assertEqual(check(self.root, ["example_config.json", "profiles/.gitkeep"]), [])
 
     def test_private_files_are_rejected(self):
-        errors = check(self.root, ["config.json", "profiles/1/2.json"])
-        self.assertEqual(len(errors), 2)
+        errors = check(self.root, ["config.json", "profiles/1/2.json", "logs/problem.log"])
+        self.assertEqual(len(errors), 3)
 
     def test_nonempty_token_is_rejected_without_printing_it(self):
         self.example.write_text(json.dumps({"bot_token": "example-value"}), encoding="utf-8")
