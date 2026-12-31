@@ -88,7 +88,14 @@ def load(guild_id, user_id, profile_id=None):
     if not path.exists():
         return None
     with path.open(encoding="utf-8") as file:
-        return json.load(file)
+        profile = json.load(file)
+    import rulesets
+    try:
+        ruleset = rulesets.get(ruleset_id(profile))
+    except ValueError:
+        return profile
+    normalize = getattr(ruleset, "normalize_profile", None)
+    return normalize(profile) if normalize else profile
 
 
 def save(guild_id, user_id, profile, profile_id=None):
@@ -111,7 +118,9 @@ def _write_json(path, profile):
 
 
 def create(name, stats, today):
-    return {"имя": name, "Статы": dict(zip(STATS, stats)), "Ресурсы": {},
+    attributes = dict(zip(STATS, stats))
+    attributes["Здоровье"] = 0
+    return {"имя": name, "Статы": attributes, "Ресурсы": {},
             "Инвентарь": {}, "Знания и навыки": {}, "Записи": {"сегодня": today},
             "Контакты": {}, "Доходы / расходы": {}}
 

@@ -131,6 +131,12 @@ def main():
                 except ValueError:
                     await interaction.response.send_message("Значение должно быть целым числом от -1000000000000 до 1000000000000.", ephemeral=True)
                     return
+                if kind == "stats":
+                    try:
+                        getattr(ruleset, "validate_stat", lambda name, value: None)(key, value)
+                    except ValueError as error:
+                        await interaction.response.send_message(str(error), ephemeral=True)
+                        return
             if kind == "skills":
                 previous = profile[part].get(key)
                 existing_rule = previous.get("правило") if isinstance(previous, dict) else None
@@ -180,9 +186,12 @@ def main():
         if kind is None:
             await interaction.response.send_message("Такого раздела в этом рулсете нет.", ephemeral=True)
             return
+        display_section = getattr(ruleset, "display_section", lambda name, entries: entries)
+        displayed_profile = dict(profile)
+        displayed_profile[section] = display_section(section, profile[section])
         if kind == "skills" or section == "Контакты":
             lines = []
-            for key, value in profile[section].items():
+            for key, value in displayed_profile[section].items():
                 if kind == "skills" and isinstance(value, dict):
                     lines.append(f"{key} — {value.get('описание', '')} | {value.get('правило') or 'правило не задано'}")
                 else:
@@ -198,7 +207,7 @@ def main():
                 pages.append(current)
             messages = pages
         else:
-            pages = table_render.format_section(profile, section, sum(profile[section].values()) if kind == "total" else 0, is_total=kind == "total")
+            pages = table_render.format_section(displayed_profile, section, sum(profile[section].values()) if kind == "total" else 0, is_total=kind == "total")
             messages = [f"```\n{page}\n```" for page in pages]
         await interaction.response.send_message(f"{title}\n{messages[0]}", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         for message in messages[1:]:

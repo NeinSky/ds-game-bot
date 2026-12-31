@@ -3,6 +3,11 @@
 import dice
 import profiles
 
+HEALTH_STATES = (
+    "Здоров", "Лёгкая травма", "Средняя травма", "Тяжелая травма",
+    "Критическое состояние", "При смерти", "Без сознания",
+)
+
 
 class Vitruviy:
     id = "vitruviy"
@@ -19,6 +24,21 @@ class Vitruviy:
     def create(self, name):
         return profiles.create(name, [0] * 6, "Не указано")
 
+    def normalize_profile(self, profile):
+        profile["Статы"].setdefault("Здоровье", 0)
+        return profile
+
+    def validate_stat(self, name, value):
+        if name == "Здоровье" and not 0 <= value <= 6:
+            raise ValueError("Здоровье должно быть целым числом от 0 до 6.")
+
+    def display_section(self, section, entries):
+        displayed = dict(entries)
+        if section == "Статы" and "Здоровье" in displayed:
+            health = displayed["Здоровье"]
+            displayed["Здоровье"] = HEALTH_STATES[health] if type(health) is int and 0 <= health <= 6 else "Неизвестное состояние"
+        return displayed
+
     def roll_choices(self, profile, action):
         return list(profile["Знания и навыки"]) if action == "skill" else list(profiles.STATS)
 
@@ -28,6 +48,8 @@ class Vitruviy:
             description = f"{stat}: {base} + модификатор: {modifier} ({rule})"
             label = f"проверка навыка «{name}»"
         elif action == "stat":
+            if name not in profiles.STATS:
+                raise ValueError("Для этого параметра бросок не предусмотрен.")
             base, modifier = int(profile["Статы"][name]), 0
             description = f"{name}: {base}"
             label = f"бросок стата «{name}»"

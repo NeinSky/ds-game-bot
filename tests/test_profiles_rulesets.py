@@ -47,6 +47,27 @@ class ProfilesAndRulesetsTest(unittest.TestCase):
         rolls = iter([0, 1, 2, 3, 4, 5])
         self.assertEqual(dice.roll_pool(6, lambda _: next(rolls)), ([1, 2, 3, 4, 5, 6], 4))
 
+    def test_health_display_and_validation(self):
+        ruleset = rulesets.get("vitruviy")
+        states = ("Здоров", "Лёгкая травма", "Средняя травма", "Тяжелая травма", "Критическое состояние", "При смерти", "Без сознания")
+        for value, text in enumerate(states):
+            ruleset.validate_stat("Здоровье", value)
+            self.assertEqual(ruleset.display_section("Статы", {"Здоровье": value})["Здоровье"], text)
+        for value in (-1, 7):
+            with self.assertRaises(ValueError):
+                ruleset.validate_stat("Здоровье", value)
+        self.assertNotIn("Здоровье", ruleset.roll_choices(self.original, "stat"))
+
+    def test_old_profile_gets_default_health_without_rewriting_file(self):
+        path = profiles.path_for(1, 2)
+        old = dict(self.original)
+        old["Статы"] = dict(old["Статы"])
+        del old["Статы"]["Здоровье"]
+        profiles._write_json(path, old)
+        before = path.read_bytes()
+        self.assertEqual(profiles.load(1, 2)["Статы"]["Здоровье"], 0)
+        self.assertEqual(path.read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

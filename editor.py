@@ -159,6 +159,9 @@ class ProfileEditor:
             ruleset = rulesets.get(profiles.ruleset_id(data))
             if not isinstance(data, dict) or not all(isinstance(data.get(s), dict) for s, _ in ruleset.sections):
                 raise ValueError("Не найдены разделы профиля")
+            normalize = getattr(ruleset, "normalize_profile", None)
+            if normalize:
+                data = normalize(data)
         except (OSError, ValueError) as error:
             messagebox.showerror("Ошибка загрузки", str(error))
             if self.path in self.paths:
@@ -313,6 +316,8 @@ class ProfileEditor:
                         raise ValueError
                 except ValueError:
                     raise ValueError(f"Значение «{key}» должно быть целым числом от -1000000000000 до 1000000000000.") from None
+                if self.kind == "stats":
+                    getattr(self.ruleset, "validate_stat", lambda name, value: None)(key, value)
             if self.kind == "skills":
                 rule = getattr(self.ruleset, "normalize_roll_rule", str.strip)(row["rule"].get())
                 if rule and not self.ruleset.valid_roll_rule(rule):
